@@ -13,11 +13,10 @@ Features de la web:
 
 1. Opcion de ajustes instantaneos tanto del look completo como de una prenda en particular 
 2. Uso real de todo el placard: registra todas las prendas que me pertenecen 
-3. acceso a paginas de inspiracion como instagram, pinterest u otras para combinar y tratar de usar toda la ropa
-4. Favoritos 
-5. MEMORIA INTEGRADA PARA NO TENER QUE CARGAR CADA DIA QUE TENGO PLANEADO
-6. Accesibilidad a las prendas para poder auditar mi armario en cualquier momento 
-7. Acceso con usuarios multiples personalizados
-8. Chat interactivo 
+3. Favoritos 
+4. MEMORIA INTEGRADA PARA NO TENER QUE CARGAR CADA DIA QUE TENGO PLANEADO
+5. Accesibilidad a las prendas para poder auditar mi armario en cualquier momento 
+6. Acceso con usuarios multiples personalizados
+7. Chat interactivo 
 
 Delivery:
