@@ -2,6 +2,7 @@ from datetime import date, timedelta
 import streamlit as st
 from clima import buscar_ciudades, obtener_pronostico
 from placard import (
+    analizar_foto,
     cambiar_estado_prenda,
     eliminar_prenda,
     listar_prendas,
@@ -10,26 +11,78 @@ from placard import (
 
 st.set_page_config(page_title="Personal Atelier", layout="centered")
 
+if "pendientes" not in st.session_state:
+    st.session_state.pendientes = None
+if "uploader_key" not in st.session_state:
+    st.session_state.uploader_key = 0
+if "aviso_placard" not in st.session_state:
+    st.session_state.aviso_placard = None
+
 st.title("Personal Atelier")
 st.caption("Tu guardarropa digital y estilista diario")
 
 tab_placard, tab_clima = st.tabs(["Mi Placard", "Prueba de Clima"])
 
 with tab_placard:
-    with st.form("form_subir_prenda", clear_on_submit=True):
-        archivo = st.file_uploader(
-            "Elegí una foto de tu prenda",
-            type=["jpg", "jpeg", "png", "webp", "heic"],
-        )
-        enviar = st.form_submit_button("Subir al placard")
+    if st.session_state.aviso_placard:
+        st.success(st.session_state.aviso_placard)
+        st.session_state.aviso_placard = None
 
-        if enviar:
-            if archivo is None:
-                st.warning("Primero seleccioná una foto.")
-            else:
-                with st.spinner("Subiendo prenda..."):
-                    subir_prenda(archivo.getvalue())
+    archivo = st.file_uploader(
+        "Subí una foto (una prenda suelta o un look completo)",
+        type=["jpg", "jpeg", "png", "webp", "heic"],
+        key=f"uploader_{st.session_state.uploader_key}",
+    )
+
+    if archivo is not None and st.session_state.pendientes is None:
+        if st.button("Analizar foto"):
+            with st.spinner("Identificando prendas con IA..."):
+                detectadas = analizar_foto(archivo.getvalue())
+
+            if not detectadas:
+                st.warning("No se detectaron prendas claras en la foto. Probá con otra imagen.")
+            elif len(detectadas) == 1:
+                unica = detectadas[0]
+                with st.spinner("Guardando prenda..."):
+                    subir_prenda(unica["foto_bytes"], metadata=unica, ya_procesada=True)
+                st.session_state.aviso_placard = f"Prenda guardada: {unica['descripcion']}"
+                st.session_state.uploader_key += 1
                 st.rerun()
+            else:
+                st.session_state.pendientes = detectadas
+                st.rerun()
+
+    if st.session_state.pendientes:
+        st.subheader("Se detectaron varias prendas")
+        st.caption("Tildá cuáles querés sumar a tu placard:")
+
+        cols_sel = st.columns(3)
+        seleccionadas = []
+        for idx, item in enumerate(st.session_state.pendientes):
+            with cols_sel[idx % 3]:
+                st.image(item["foto_bytes"])
+                marcar = st.checkbox(item["descripcion"], key=f"sel_{idx}")
+                st.caption(f"{item['categoria']} | {item['abrigo']} | {item['estilo']}")
+                if marcar:
+                    seleccionadas.append(item)
+
+        col_ok, col_cancel = st.columns(2)
+        if col_ok.button("Guardar seleccionadas"):
+            if not seleccionadas:
+                st.warning("Tildá al menos una prenda para guardar.")
+            else:
+                with st.spinner("Subiendo prendas seleccionadas..."):
+                    for item in seleccionadas:
+                        subir_prenda(item["foto_bytes"], metadata=item, ya_procesada=True)
+                st.session_state.pendientes = None
+                st.session_state.aviso_placard = f"Se guardaron {len(seleccionadas)} prendas."
+                st.session_state.uploader_key += 1
+                st.rerun()
+
+        if col_cancel.button("Cancelar"):
+            st.session_state.pendientes = None
+            st.session_state.uploader_key += 1
+            st.rerun()
 
     st.divider()
     prendas = listar_prendas()
@@ -42,7 +95,18 @@ with tab_placard:
             with cols[i % 3]:
                 st.image(prenda["foto_url"])
                 es_pausada = prenda["estado"] == "pausada"
-                st.caption("Pausada" if es_pausada else "Activa")
+                titulo = prenda.get("descripcion") or "Sin etiqueta"
+                st.markdown(f"**{titulo}**")
+
+                colores = ", ".join(prenda.get("colores") or [])
+                detalles = [
+                    prenda.get("categoria"),
+                    prenda.get("abrigo"),
+                    prenda.get("estilo"),
+                    colores or None,
+                    "Pausada" if es_pausada else "Activa",
+                ]
+                st.caption(" | ".join([d for d in detalles if d]))
 
                 col_a, col_b = st.columns(2)
                 etiqueta_estado = "Activar" if es_pausada else "Pausar"
@@ -98,3 +162,4 @@ with tab_clima:
                 col2.metric("Tarde (15 hs)", f"{dia['tarde']} °C")
                 col3.metric("Noche (21 hs)", f"{dia['noche']} °C")
                 col4.metric("Lluvia", lluvia)
+                
