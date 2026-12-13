@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 import streamlit as st
+from auth import cerrar_sesion, requerir_login
 from clima import buscar_ciudades, obtener_pronostico
 from placard import (
     analizar_foto,
@@ -10,6 +11,15 @@ from placard import (
 )
 
 st.set_page_config(page_title="Personal Atelier", layout="centered")
+
+supabase_client, usuario = requerir_login()
+user_id = usuario.id
+
+with st.sidebar:
+    st.caption("Sesión activa")
+    st.write(usuario.email)
+    if st.button("Cerrar sesión"):
+        cerrar_sesion()
 
 if "pendientes" not in st.session_state:
     st.session_state.pendientes = None
@@ -44,7 +54,13 @@ with tab_placard:
             elif len(detectadas) == 1:
                 unica = detectadas[0]
                 with st.spinner("Guardando prenda..."):
-                    subir_prenda(unica["foto_bytes"], metadata=unica, ya_procesada=True)
+                    subir_prenda(
+                        supabase_client,
+                        user_id,
+                        unica["foto_bytes"],
+                        metadata=unica,
+                        ya_procesada=True,
+                    )
                 st.session_state.aviso_placard = f"Prenda guardada: {unica['descripcion']}"
                 st.session_state.uploader_key += 1
                 st.rerun()
@@ -73,7 +89,13 @@ with tab_placard:
             else:
                 with st.spinner("Subiendo prendas seleccionadas..."):
                     for item in seleccionadas:
-                        subir_prenda(item["foto_bytes"], metadata=item, ya_procesada=True)
+                        subir_prenda(
+                            supabase_client,
+                            user_id,
+                            item["foto_bytes"],
+                            metadata=item,
+                            ya_procesada=True,
+                        )
                 st.session_state.pendientes = None
                 st.session_state.aviso_placard = f"Se guardaron {len(seleccionadas)} prendas."
                 st.session_state.uploader_key += 1
@@ -85,7 +107,7 @@ with tab_placard:
             st.rerun()
 
     st.divider()
-    prendas = listar_prendas()
+    prendas = listar_prendas(supabase_client, user_id)
 
     if not prendas:
         st.info("Todavía no cargaste prendas. Subí la primera arriba.")
@@ -113,11 +135,11 @@ with tab_placard:
                 nuevo_estado = "activa" if es_pausada else "pausada"
 
                 if col_a.button(etiqueta_estado, key=f"estado_{prenda['id']}"):
-                    cambiar_estado_prenda(prenda["id"], nuevo_estado)
+                    cambiar_estado_prenda(supabase_client, user_id, prenda["id"], nuevo_estado)
                     st.rerun()
 
                 if col_b.button("Eliminar", key=f"borrar_{prenda['id']}"):
-                    eliminar_prenda(prenda["id"], prenda["foto_path"])
+                    eliminar_prenda(supabase_client, user_id, prenda["id"], prenda["foto_path"])
                     st.rerun()
 
 with tab_clima:
@@ -162,4 +184,4 @@ with tab_clima:
                 col2.metric("Tarde (15 hs)", f"{dia['tarde']} °C")
                 col3.metric("Noche (21 hs)", f"{dia['noche']} °C")
                 col4.metric("Lluvia", lluvia)
-                
+            
