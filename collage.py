@@ -184,4 +184,5 @@ def generar_collage(prendas):
     salida = BytesIO()
     lienzo.convert("RGB").save(salida, format="PNG")
     return salida.getvalue()
-    
+
+
