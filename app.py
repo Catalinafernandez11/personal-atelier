@@ -1,7 +1,22 @@
 from datetime import date, timedelta
 from html import escape
 import json
+import os
 import streamlit as st
+
+st.set_page_config(
+    page_title="Personal Atelier",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+try:
+    for _clave, _valor in st.secrets.items():
+        if isinstance(_valor, str) and _clave not in os.environ:
+            os.environ[_clave] = _valor
+except Exception:
+    pass
+
 from auth import cerrar_sesion, requerir_login
 from clima import buscar_ciudades, obtener_pronostico
 from collage import generar_collage
@@ -1440,4 +1455,3 @@ with tab_shopper:
                                 st.image(ps["foto_url"])
                                 st.caption(ps.get("descripcion") or "")
 
-                                

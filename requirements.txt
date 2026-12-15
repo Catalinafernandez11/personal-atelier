@@ -1,0 +1,10 @@
+google-genai
+onnxruntime
+pillow
+pillow_heif
+python-dotenv
+rembg
+requests
+streamlit
+streamlit-cookies-controller
+supabase
