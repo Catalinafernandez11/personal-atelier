@@ -25,6 +25,7 @@ from rutina import (
     programar_semana,
     serializar_prendas_look,
 )
+from shopper import evaluar_compra
 
 st.set_page_config(
     page_title="Personal Atelier",
@@ -124,6 +125,32 @@ def _aplicar_estilos():
         .pa-weather-meta {
             font-size: 0.82rem;
             color: #57534E;
+        }
+
+        .pa-badge {
+            display: inline-block;
+            font-size: 0.72rem;
+            font-weight: 500;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+            padding: 0.3rem 0.7rem;
+            border-radius: 999px;
+            margin-bottom: 0.65rem;
+        }
+        .pa-badge-si {
+            background-color: #E8F0E8;
+            color: #264A32;
+            border: 1px solid #C5D9C7;
+        }
+        .pa-badge-medio {
+            background-color: #F6EFE2;
+            color: #7A5418;
+            border: 1px solid #E3D2B4;
+        }
+        .pa-badge-no {
+            background-color: #F5E8E6;
+            color: #7A2E26;
+            border: 1px solid #E0C2BE;
         }
 
         .stTabs [data-baseweb="tab-list"] {
@@ -318,6 +345,12 @@ if "estilista_chat" not in st.session_state:
     st.session_state.estilista_chat = []
 if "estilista_contexto" not in st.session_state:
     st.session_state.estilista_contexto = None
+if "shopper_resultado" not in st.session_state:
+    st.session_state.shopper_resultado = None
+if "shopper_foto_bytes" not in st.session_state:
+    st.session_state.shopper_foto_bytes = None
+if "shopper_uploader_key" not in st.session_state:
+    st.session_state.shopper_uploader_key = 0
 
 
 def _ejecutar_estilista(prendas_activas, ciudad_label, dias_clima, instruccion, etiqueta_usuario):
@@ -758,7 +791,6 @@ with tab_rutina:
         f"Próxima semana ({fechas_sem_1[0].strftime('%d/%m')} al {fechas_sem_1[-1].strftime('%d/%m')})": fechas_sem_1,
     }
 
-    # --- Bloque A: Look de hoy (lunes a viernes) ---
     if hoy.weekday() <= 4 and tiene_rutina:
         looks_hoy_lista = _listar_looks_programados_cache(
             supabase_client, user_id, hoy.isoformat(), hoy.isoformat()
@@ -814,7 +846,6 @@ with tab_rutina:
 
         st.write("")
 
-    # --- Bloque B: Cargar o editar rutina de lunes a viernes ---
     with st.expander("Cargar rutina (lunes a viernes)", expanded=not tiene_rutina):
         st.caption(
             "Definí tu ciudad habitual y la actividad/lugar de cada día. Solo completá la columna de ciudad de un día si ese día viajás a otra ciudad."
@@ -916,7 +947,6 @@ with tab_rutina:
 
     st.write("")
 
-    # --- Bloque C: Programar semana completa y ver agenda ---
     if not tiene_rutina:
         st.info("Cargá primero tu rutina de lunes a viernes arriba para poder programar la semana.")
     else:
@@ -1252,30 +1282,162 @@ with tab_favoritos:
                         _eliminar_favorito(supabase_client, user_id, fav["id"])
                         st.rerun()
 
-# --- 5. PERSONAL SHOPPER (Base estructural) ---
+# --- 5. PERSONAL SHOPPER ---
 with tab_shopper:
-    with st.container(border=True):
-        st.markdown(
-            '<div class="pa-card-heading">Personal Shopper</div>',
-            unsafe_allow_html=True,
+    if not prendas_activas:
+        st.info(
+            "Necesitás al menos una prenda activa en Mi Placard para evaluar si una compra te combina."
         )
-        st.write(
-            "Esta sección analizará los huecos de tu guardarropa y evaluará nuevas compras contra tus prendas activas. "
-            "La tabla wishlist ya está lista en Supabase para conectar el módulo shopper.py en la siguiente etapa."
-        )
+    else:
+        col_entrada, col_veredicto = st.columns([1, 1.35], gap="large")
 
-        st.write("")
-        st.markdown(
-            '<div class="pa-section-label">Resumen actual de tu placard activo</div>',
-            unsafe_allow_html=True,
-        )
-        categorias_base = [k for k in ETIQUETAS_CATEGORIA if k != "todas"]
-        conteo = {
-            cat: sum(1 for p in prendas_activas if p.get("categoria") == cat)
-            for cat in categorias_base
-        }
+        with col_entrada:
+            with st.container(border=True):
+                st.markdown(
+                    '<div class="pa-card-heading">Evaluar posible compra</div>',
+                    unsafe_allow_html=True,
+                )
+                st.caption(
+                    "Subí una foto o captura de la prenda que estás pensando comprar, describila, o combiná ambas cosas."
+                )
 
-        cols_res = st.columns(3)
-        for idx, cat in enumerate(categorias_base):
-            cols_res[idx % 3].metric(ETIQUETAS_CATEGORIA[cat], conteo[cat])
-            
+                foto_compra = st.file_uploader(
+                    "Foto o captura de la prenda (opcional)",
+                    type=["jpg", "jpeg", "png", "webp", "heic"],
+                    key=f"shopper_uploader_{st.session_state.shopper_uploader_key}",
+                )
+
+                if foto_compra is not None:
+                    st.image(foto_compra.getvalue())
+                elif st.session_state.shopper_foto_bytes is not None:
+                    st.image(st.session_state.shopper_foto_bytes)
+
+                nota_compra = st.text_area(
+                    "Descripción o contexto (opcional)",
+                    placeholder="Ej: Campera de cuero bordó, la quiero para usar a diario y para salir.",
+                    height=95,
+                    key=f"shopper_texto_{st.session_state.shopper_uploader_key}",
+                )
+
+                col_eval, col_limpiar = st.columns([1.4, 1])
+                if col_eval.button(
+                    "EVALUAR COMPRA",
+                    type="primary",
+                    use_container_width=True,
+                    key="btn_evaluar_compra",
+                ):
+                    bytes_imagen = foto_compra.getvalue() if foto_compra is not None else None
+                    if not bytes_imagen and not nota_compra.strip():
+                        st.warning("Subí una foto o escribí una descripción antes de evaluar.")
+                    else:
+                        try:
+                            with st.spinner("Comparando contra tu placard activo..."):
+                                res_shopper = evaluar_compra(
+                                    prendas_activas=prendas_activas,
+                                    imagen_bytes=bytes_imagen,
+                                    descripcion_usuario=nota_compra.strip(),
+                                )
+                            st.session_state.shopper_resultado = res_shopper
+                            st.session_state.shopper_foto_bytes = bytes_imagen
+                            st.rerun()
+                        except Exception as error:
+                            st.error(f"No se pudo evaluar la prenda: {error}")
+
+                if col_limpiar.button(
+                    "LIMPIAR",
+                    use_container_width=True,
+                    disabled=st.session_state.shopper_resultado is None
+                    and st.session_state.shopper_foto_bytes is None,
+                    key="btn_limpiar_shopper",
+                ):
+                    st.session_state.shopper_resultado = None
+                    st.session_state.shopper_foto_bytes = None
+                    st.session_state.shopper_uploader_key += 1
+                    st.rerun()
+
+        with col_veredicto:
+            res = st.session_state.shopper_resultado
+            if not res:
+                with st.container(border=True):
+                    st.markdown(
+                        '<div class="pa-card-heading">Veredicto del placard</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.write(
+                        "Cargá una prenda a la izquierda para saber si realmente la vas a usar "
+                        "con la ropa que ya tenés, qué combinaciones concretas armaría y si repite "
+                        "alguna pieza de tu guardarropa."
+                    )
+                    st.caption(
+                        f"Comparando contra {len(prendas_activas)} prendas activas de tu placard."
+                    )
+            else:
+                badges = {
+                    "SI_CONVIENE": ("pa-badge-si", "Sí, la vas a usar"),
+                    "CON_RESERVAS": ("pa-badge-medio", "Evaluar con cuidado"),
+                    "NO_CONVIENE": ("pa-badge-no", "No te conviene"),
+                }
+                clase_badge, texto_badge = badges.get(
+                    res.get("veredicto"), ("pa-badge-medio", "Evaluación")
+                )
+
+                with st.container(border=True):
+                    st.markdown(
+                        f'<div class="pa-badge {clase_badge}">{escape(texto_badge)}</div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.markdown(
+                        f'<div class="pa-card-heading">{escape(res.get("titular") or "")}</div>',
+                        unsafe_allow_html=True,
+                    )
+
+                    if res.get("resumen"):
+                        resumen_html = escape(res["resumen"]).replace("\n", "<br>")
+                        st.markdown(
+                            f'<div class="pa-note-box">{resumen_html}</div>',
+                            unsafe_allow_html=True,
+                        )
+
+                    if res.get("alertas"):
+                        st.write("")
+                        st.markdown(
+                            '<div class="pa-section-label">Puntos a tener en cuenta</div>',
+                            unsafe_allow_html=True,
+                        )
+                        for alerta in res["alertas"]:
+                            st.markdown(f"- {alerta}")
+
+                if res.get("looks_posibles"):
+                    st.write("")
+                    st.markdown(
+                        '<div class="pa-section-label">Cómo la usarías con tu placard</div>',
+                        unsafe_allow_html=True,
+                    )
+                    for look_s in res["looks_posibles"]:
+                        with st.container(border=True):
+                            st.markdown(f"**{look_s['titulo']}**")
+                            if look_s.get("descripcion"):
+                                st.caption(look_s["descripcion"])
+                            prendas_match = look_s.get("prendas") or []
+                            if prendas_match:
+                                cols_m = st.columns(min(4, len(prendas_match)))
+                                for idx_m, pm in enumerate(prendas_match):
+                                    with cols_m[idx_m % len(cols_m)]:
+                                        st.image(pm["foto_url"])
+                                        st.caption(pm.get("descripcion") or "")
+
+                if res.get("similares_en_placard"):
+                    st.write("")
+                    st.markdown(
+                        '<div class="pa-section-label">Prendas parecidas que ya tenés</div>',
+                        unsafe_allow_html=True,
+                    )
+                    with st.container(border=True):
+                        similares = res["similares_en_placard"]
+                        cols_sim = st.columns(min(4, len(similares)))
+                        for idx_s, ps in enumerate(similares):
+                            with cols_sim[idx_s % len(cols_sim)]:
+                                st.image(ps["foto_url"])
+                                st.caption(ps.get("descripcion") or "")
+
+                                
