@@ -13,6 +13,18 @@ from placard import (
     listar_prendas,
     subir_prenda,
 )
+from rutina import (
+    DIAS_HABILES,
+    NOMBRES_DIA,
+    detectar_ciudad_habitual,
+    guardar_rutina,
+    listar_looks_programados,
+    obtener_fechas_semana,
+    obtener_rutina,
+    programar_dia,
+    programar_semana,
+    serializar_prendas_look,
+)
 
 st.set_page_config(
     page_title="Personal Atelier",
@@ -249,27 +261,20 @@ def _listar_favoritos_cache(_supabase_client, user_id):
     return resp.data or []
 
 
+@st.cache_data(ttl=300)
+def _obtener_rutina_cache(_supabase_client, user_id):
+    return obtener_rutina(_supabase_client, user_id)
+
+
+@st.cache_data(ttl=300)
+def _listar_looks_programados_cache(_supabase_client, user_id, inicio_iso, fin_iso):
+    return listar_looks_programados(_supabase_client, user_id, inicio_iso, fin_iso)
+
+
 @st.cache_data(ttl=1800)
 def _generar_collage_cache(prendas_json):
     prendas_lista = json.loads(prendas_json)
     return generar_collage(prendas_lista)
-
-
-def _serializar_prendas_look(prendas_look):
-    limpias = []
-    for p in prendas_look or []:
-        limpias.append(
-            {
-                "id": p.get("id"),
-                "foto_url": p.get("foto_url"),
-                "descripcion": p.get("descripcion"),
-                "categoria": p.get("categoria"),
-                "colores": p.get("colores") or [],
-                "abrigo": p.get("abrigo"),
-                "estilo": p.get("estilo"),
-            }
-        )
-    return limpias
 
 
 def _guardar_favorito(supabase_client, user_id, look, ciudad_label, nota):
@@ -278,7 +283,7 @@ def _guardar_favorito(supabase_client, user_id, look, ciudad_label, nota):
         "titulo": look.get("titulo") or f"Look en {ciudad_label}",
         "ciudad": ciudad_label,
         "nota": nota or "",
-        "prendas": _serializar_prendas_look(look.get("prendas", [])),
+        "prendas": serializar_prendas_look(look.get("prendas", [])),
     }
     supabase_client.table("favoritos").insert(payload).execute()
     _listar_favoritos_cache.clear()
@@ -303,6 +308,8 @@ if "aviso_placard" not in st.session_state:
     st.session_state.aviso_placard = None
 if "aviso_favoritos" not in st.session_state:
     st.session_state.aviso_favoritos = None
+if "aviso_rutina" not in st.session_state:
+    st.session_state.aviso_rutina = None
 if "estilista_looks" not in st.session_state:
     st.session_state.estilista_looks = []
 if "estilista_valija" not in st.session_state:
@@ -371,6 +378,84 @@ def _mostrar_collage_look(look, ciudad_label, clima_por_fecha, mostrar_clima=Fal
         st.image(look["collage_bytes"])
 
 
+def _mostrar_tarjeta_look_programado(
+    look_prog, fecha_obj, item_rutina, ciudad_habitual, prendas_activas, prefijo_key
+):
+    col_img, col_det = st.columns([1.15, 1], gap="large")
+    with col_img:
+        with st.container(border=True):
+            prendas_look = look_prog.get("prendas") or []
+            if prendas_look:
+                try:
+                    collage_bytes = _generar_collage_cache(
+                        json.dumps(prendas_look, sort_keys=True)
+                    )
+                    st.image(collage_bytes)
+                except Exception:
+                    st.caption("No se pudo recomponer el collage (alguna prenda fue eliminada).")
+
+    with col_det:
+        meta_partes = [
+            look_prog.get("actividad") or "Jornada habitual",
+            look_prog.get("lugar") or None,
+            look_prog.get("ciudad") or None,
+        ]
+        st.markdown(
+            f'<div class="pa-section-label">{escape(" · ".join([m for m in meta_partes if m]))}</div>',
+            unsafe_allow_html=True,
+        )
+
+        if look_prog.get("nota"):
+            nota_html = escape(look_prog["nota"]).replace("\n", "<br>")
+            st.markdown(f'<div class="pa-note-box">{nota_html}</div>', unsafe_allow_html=True)
+
+        st.write("")
+        puede_regenerar = fecha_obj >= date.today() and bool(prendas_activas)
+        col_b1, col_b2 = st.columns(2)
+        if col_b1.button(
+            "PROBAR OTRO",
+            type="primary",
+            use_container_width=True,
+            disabled=not puede_regenerar,
+            key=f"{prefijo_key}_otro_{fecha_obj.isoformat()}",
+        ):
+            try:
+                with st.spinner("Buscando otra combinación para este día..."):
+                    programar_dia(
+                        supabase_client=supabase_client,
+                        user_id=user_id,
+                        fecha=fecha_obj,
+                        item_rutina=item_rutina,
+                        prendas_activas=prendas_activas,
+                        ciudad_habitual=ciudad_habitual,
+                        look_anterior=look_prog,
+                        instruccion_extra="Probar otro: armá una alternativa diferente para este día sin repetir la combinación anterior.",
+                    )
+                _listar_looks_programados_cache.clear()
+                st.session_state.aviso_rutina = f"Look actualizado para {NOMBRES_DIA.get(fecha_obj.weekday(), '')} {fecha_obj.strftime('%d/%m')}."
+                st.rerun()
+            except Exception as error:
+                st.error(f"No se pudo regenerar el look: {error}")
+
+        if col_b2.button(
+            "GUARDAR EN FAVORITOS",
+            use_container_width=True,
+            key=f"{prefijo_key}_fav_{fecha_obj.isoformat()}",
+        ):
+            try:
+                _guardar_favorito(
+                    supabase_client,
+                    user_id,
+                    look_prog,
+                    look_prog.get("ciudad") or ciudad_habitual,
+                    look_prog.get("nota") or "",
+                )
+                st.session_state.aviso_rutina = "Look guardado en Favoritos."
+                st.rerun()
+            except Exception as error:
+                st.error(f"No se pudo guardar en favoritos: {error}")
+
+
 # --- Encabezado editorial ---
 col_marca, col_cuenta = st.columns([3.2, 1.2])
 with col_marca:
@@ -394,8 +479,8 @@ st.write("")
 prendas = _listar_prendas_cache(supabase_client, user_id)
 prendas_activas = [p for p in prendas if p.get("estado") == "activa"]
 
-tab_estilista, tab_placard, tab_favoritos, tab_shopper = st.tabs(
-    ["Estilista", "Mi Placard", "Favoritos", "Personal Shopper"]
+tab_estilista, tab_rutina, tab_placard, tab_favoritos, tab_shopper = st.tabs(
+    ["Estilista", "Rutina", "Mi Placard", "Favoritos", "Personal Shopper"]
 )
 
 # --- 1. ESTILISTA ---
@@ -640,7 +725,318 @@ with tab_estilista:
                                 unsafe_allow_html=True,
                             )
 
-# --- 2. MI PLACARD ---
+# --- 2. RUTINA Y PROGRAMAR ---
+with tab_rutina:
+    if st.session_state.aviso_rutina:
+        st.success(st.session_state.aviso_rutina)
+        st.session_state.aviso_rutina = None
+
+    try:
+        rutina_por_dia = _obtener_rutina_cache(supabase_client, user_id)
+    except Exception as error:
+        rutina_por_dia = {
+            d: {"dia_semana": d, "ciudad": "", "actividad": "", "lugar": "", "activo": True}
+            for d, _ in DIAS_HABILES
+        }
+        st.error(f"No se pudo cargar tu rutina: {error}")
+
+    ciudad_habitual = detectar_ciudad_habitual(rutina_por_dia)
+    tiene_rutina = bool(
+        ciudad_habitual
+        or any(
+            (v.get("actividad") or "").strip() or (v.get("lugar") or "").strip()
+            for v in rutina_por_dia.values()
+        )
+    )
+
+    hoy = date.today()
+    fechas_sem_0 = obtener_fechas_semana(hoy, semanas_adelante=0)
+    fechas_sem_1 = obtener_fechas_semana(hoy, semanas_adelante=1)
+
+    opciones_semana = {
+        f"Semana del {fechas_sem_0[0].strftime('%d/%m')} al {fechas_sem_0[-1].strftime('%d/%m')}": fechas_sem_0,
+        f"Próxima semana ({fechas_sem_1[0].strftime('%d/%m')} al {fechas_sem_1[-1].strftime('%d/%m')})": fechas_sem_1,
+    }
+
+    # --- Bloque A: Look de hoy (lunes a viernes) ---
+    if hoy.weekday() <= 4 and tiene_rutina:
+        looks_hoy_lista = _listar_looks_programados_cache(
+            supabase_client, user_id, hoy.isoformat(), hoy.isoformat()
+        )
+        look_hoy = looks_hoy_lista[0] if looks_hoy_lista else None
+        item_hoy = rutina_por_dia.get(hoy.weekday(), {})
+
+        with st.container(border=True):
+            st.markdown(
+                f'<div class="pa-card-heading">Look de hoy · {NOMBRES_DIA[hoy.weekday()]} {hoy.strftime("%d/%m")}</div>',
+                unsafe_allow_html=True,
+            )
+            if look_hoy:
+                _mostrar_tarjeta_look_programado(
+                    look_hoy,
+                    hoy,
+                    item_hoy,
+                    ciudad_habitual,
+                    prendas_activas,
+                    prefijo_key="hoy",
+                )
+            else:
+                resumen_hoy = " · ".join(
+                    [
+                        p
+                        for p in [
+                            item_hoy.get("actividad") or "Sin actividad cargada",
+                            item_hoy.get("lugar") or None,
+                            item_hoy.get("ciudad") or ciudad_habitual or None,
+                        ]
+                        if p
+                    ]
+                )
+                st.caption(resumen_hoy)
+                if not prendas_activas:
+                    st.info("Cargá al menos una prenda activa en Mi Placard para armar el look de hoy.")
+                elif st.button("ARMAR LOOK DE HOY", type="primary", key="btn_armar_hoy"):
+                    try:
+                        with st.spinner("Armando tu look de hoy según clima y rutina..."):
+                            programar_dia(
+                                supabase_client=supabase_client,
+                                user_id=user_id,
+                                fecha=hoy,
+                                item_rutina=item_hoy,
+                                prendas_activas=prendas_activas,
+                                ciudad_habitual=ciudad_habitual,
+                            )
+                        _listar_looks_programados_cache.clear()
+                        st.session_state.aviso_rutina = "Look de hoy programado."
+                        st.rerun()
+                    except Exception as error:
+                        st.error(f"No se pudo armar el look de hoy: {error}")
+
+        st.write("")
+
+    # --- Bloque B: Cargar o editar rutina de lunes a viernes ---
+    with st.expander("Cargar rutina (lunes a viernes)", expanded=not tiene_rutina):
+        st.caption(
+            "Definí tu ciudad habitual y la actividad/lugar de cada día. Solo completá la columna de ciudad de un día si ese día viajás a otra ciudad."
+        )
+        with st.form("form_rutina_semanal", border=False):
+            nueva_ciudad_base = st.text_input(
+                "Ciudad habitual (para el pronóstico del clima)",
+                value=ciudad_habitual,
+                placeholder="Ej: Buenos Aires o Rosario",
+            )
+
+            st.write("")
+            h1, h2, h3, h4 = st.columns([1.1, 2.3, 2.0, 1.4])
+            h1.markdown('<div class="pa-section-label">Día</div>', unsafe_allow_html=True)
+            h2.markdown('<div class="pa-section-label">Actividad</div>', unsafe_allow_html=True)
+            h3.markdown('<div class="pa-section-label">Lugar</div>', unsafe_allow_html=True)
+            h4.markdown('<div class="pa-section-label">Ciudad (si cambia)</div>', unsafe_allow_html=True)
+
+            entradas_rutina = []
+            ejemplos_actividad = {
+                0: "Ej: Facultad y estudio",
+                1: "Ej: Trámites / trabajo remoto",
+                2: "Ej: Facultad + merienda",
+                3: "Ej: Reuniones / oficina",
+                4: "Ej: Facultad + salida a la noche",
+            }
+            ejemplos_lugar = {
+                0: "Ej: Ciudad Universitaria",
+                1: "Ej: Casa / café",
+                2: "Ej: Facultad / Palermo",
+                3: "Ej: Centro",
+                4: "Ej: Facultad / Recoleta",
+            }
+
+            for dia_num, nombre_dia in DIAS_HABILES:
+                actual = rutina_por_dia.get(dia_num, {})
+                c1, c2, c3, c4 = st.columns([1.1, 2.3, 2.0, 1.4])
+                activo = c1.checkbox(
+                    nombre_dia,
+                    value=bool(actual.get("activo", True)),
+                    key=f"rut_activo_{dia_num}",
+                )
+                actividad = c2.text_input(
+                    f"Actividad {nombre_dia}",
+                    value=actual.get("actividad", ""),
+                    placeholder=ejemplos_actividad[dia_num],
+                    label_visibility="collapsed",
+                    key=f"rut_act_{dia_num}",
+                )
+                lugar_dia = c3.text_input(
+                    f"Lugar {nombre_dia}",
+                    value=actual.get("lugar", ""),
+                    placeholder=ejemplos_lugar[dia_num],
+                    label_visibility="collapsed",
+                    key=f"rut_lug_{dia_num}",
+                )
+                ciudad_actual = (actual.get("ciudad") or "").strip()
+                ciudad_override_inicial = (
+                    "" if ciudad_actual == ciudad_habitual else ciudad_actual
+                )
+                ciudad_dia = c4.text_input(
+                    f"Ciudad {nombre_dia}",
+                    value=ciudad_override_inicial,
+                    placeholder="Habitual",
+                    label_visibility="collapsed",
+                    key=f"rut_ciu_{dia_num}",
+                )
+                entradas_rutina.append(
+                    {
+                        "dia_semana": dia_num,
+                        "activo": activo,
+                        "actividad": actividad,
+                        "lugar": lugar_dia,
+                        "ciudad_override": ciudad_dia,
+                    }
+                )
+
+            st.write("")
+            if st.form_submit_button("GUARDAR RUTINA", type="primary"):
+                ciudad_base_limpia = nueva_ciudad_base.strip()
+                filas_a_guardar = []
+                for item in entradas_rutina:
+                    filas_a_guardar.append(
+                        {
+                            "dia_semana": item["dia_semana"],
+                            "activo": item["activo"],
+                            "actividad": item["actividad"],
+                            "lugar": item["lugar"],
+                            "ciudad": item["ciudad_override"].strip() or ciudad_base_limpia,
+                        }
+                    )
+                try:
+                    guardar_rutina(supabase_client, user_id, filas_a_guardar)
+                    _obtener_rutina_cache.clear()
+                    st.session_state.aviso_rutina = "Rutina semanal guardada."
+                    st.rerun()
+                except Exception as error:
+                    st.error(f"No se pudo guardar la rutina: {error}")
+
+    st.write("")
+
+    # --- Bloque C: Programar semana completa y ver agenda ---
+    if not tiene_rutina:
+        st.info("Cargá primero tu rutina de lunes a viernes arriba para poder programar la semana.")
+    else:
+        col_sel_sem, col_btn_prog = st.columns([2.2, 1.2])
+        with col_sel_sem:
+            etiqueta_sem = st.selectbox(
+                "Semana a programar o consultar",
+                options=list(opciones_semana.keys()),
+                key="sel_semana_rutina",
+            )
+            fechas_elegidas = opciones_semana[etiqueta_sem]
+
+        with col_btn_prog:
+            st.write("")
+            st.write("")
+            if st.button(
+                "PROGRAMAR SEMANA",
+                type="primary",
+                use_container_width=True,
+                disabled=not prendas_activas,
+                key="btn_programar_semana",
+            ):
+                with st.spinner("Programando tus looks de lunes a viernes según clima y actividad..."):
+                    generados, errores = programar_semana(
+                        supabase_client=supabase_client,
+                        user_id=user_id,
+                        fechas_semana=fechas_elegidas,
+                        rutina_por_dia=rutina_por_dia,
+                        prendas_activas=prendas_activas,
+                        ciudad_habitual=ciudad_habitual,
+                    )
+                _listar_looks_programados_cache.clear()
+                if generados and not errores:
+                    st.session_state.aviso_rutina = (
+                        f"Se programaron {len(generados)} looks para la semana elegida."
+                    )
+                    st.rerun()
+                elif generados and errores:
+                    st.warning(
+                        f"Se programaron {len(generados)} días, pero hubo avisos en otros: "
+                        + " | ".join(errores)
+                    )
+                elif errores:
+                    st.error("No se pudo programar la semana: " + " | ".join(errores))
+                else:
+                    st.info("No había días activos pendientes en esa semana para programar.")
+
+        if not prendas_activas:
+            st.info("Necesitás al menos una prenda activa en Mi Placard para programar looks.")
+
+        looks_semana_lista = _listar_looks_programados_cache(
+            supabase_client,
+            user_id,
+            fechas_elegidas[0].isoformat(),
+            fechas_elegidas[-1].isoformat(),
+        )
+        looks_por_fecha = {row["fecha"]: row for row in looks_semana_lista}
+
+        etiquetas_tabs = [
+            f"{NOMBRES_DIA[f.weekday()]} {f.strftime('%d/%m')}" for f in fechas_elegidas
+        ]
+        tabs_dias = st.tabs(etiquetas_tabs)
+
+        for idx, fecha_dia in enumerate(fechas_elegidas):
+            with tabs_dias[idx]:
+                fecha_iso = fecha_dia.isoformat()
+                item_dia = rutina_por_dia.get(fecha_dia.weekday(), {})
+                look_dia = looks_por_fecha.get(fecha_iso)
+
+                if look_dia:
+                    _mostrar_tarjeta_look_programado(
+                        look_dia,
+                        fecha_dia,
+                        item_dia,
+                        ciudad_habitual,
+                        prendas_activas,
+                        prefijo_key="sem",
+                    )
+                else:
+                    resumen_dia = " · ".join(
+                        [
+                            p
+                            for p in [
+                                item_dia.get("actividad") or "Sin actividad cargada",
+                                item_dia.get("lugar") or None,
+                                item_dia.get("ciudad") or ciudad_habitual or None,
+                            ]
+                            if p
+                        ]
+                    )
+                    st.caption(resumen_dia)
+                    if not item_dia.get("activo", True):
+                        st.info("Este día está desactivado en tu rutina.")
+                    elif fecha_dia < hoy:
+                        st.info("Este día ya pasó y no tenía un look programado.")
+                    elif not prendas_activas:
+                        st.info("Cargá al menos una prenda activa en Mi Placard.")
+                    else:
+                        if st.button(
+                            "PROGRAMAR ESTE DÍA",
+                            type="primary",
+                            key=f"btn_prog_dia_{fecha_iso}",
+                        ):
+                            try:
+                                with st.spinner("Armando el look para este día..."):
+                                    programar_dia(
+                                        supabase_client=supabase_client,
+                                        user_id=user_id,
+                                        fecha=fecha_dia,
+                                        item_rutina=item_dia,
+                                        prendas_activas=prendas_activas,
+                                        ciudad_habitual=ciudad_habitual,
+                                    )
+                                _listar_looks_programados_cache.clear()
+                                st.session_state.aviso_rutina = f"Look programado para {NOMBRES_DIA[fecha_dia.weekday()]} {fecha_dia.strftime('%d/%m')}."
+                                st.rerun()
+                            except Exception as error:
+                                st.error(f"No se pudo programar este día: {error}")
+
+# --- 3. MI PLACARD ---
 with tab_placard:
     if st.session_state.aviso_placard:
         st.success(st.session_state.aviso_placard)
@@ -809,7 +1205,7 @@ with tab_placard:
                             _listar_prendas_cache.clear()
                             st.rerun()
 
-# --- 3. FAVORITOS ---
+# --- 4. FAVORITOS ---
 with tab_favoritos:
     try:
         favoritos = _listar_favoritos_cache(supabase_client, user_id)
@@ -856,7 +1252,7 @@ with tab_favoritos:
                         _eliminar_favorito(supabase_client, user_id, fav["id"])
                         st.rerun()
 
-# --- 4. PERSONAL SHOPPER (Base estructural) ---
+# --- 5. PERSONAL SHOPPER (Base estructural) ---
 with tab_shopper:
     with st.container(border=True):
         st.markdown(
