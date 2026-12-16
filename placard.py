@@ -9,7 +9,7 @@ from google.genai import types
 from google.genai.errors import APIError
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
-from rembg import new_session, remove
+import gc
 
 try:
     from pillow_heif import register_heif_opener
@@ -43,166 +43,19 @@ TAMANO_SALIDA = (900, 1200)
 PROPORCION_3_4 = TAMANO_SALIDA[0] / TAMANO_SALIDA[1]
 FONDO_NEUTRO = (242, 241, 238)
 
-# --- BLOQUE 1: Sesion unica de u2net en RAM ---
-_SESION_REMBG = None
-
-
-def _obtener_sesion_rembg():
-    global _SESION_REMBG
-    if _SESION_REMBG is None:
-        _SESION_REMBG = new_session("u2net")
-    return _SESION_REMBG
-
-
-# --- BLOQUE 2: Recorte de fondo a PNG transparente ---
+# --- BLOQUE 1 y 2: Recorte de fondo bajo demanda con u2netp ---
 def _quitar_fondo_png(imagen_bytes):
-    sin_fondo = remove(imagen_bytes, session=_obtener_sesion_rembg())
+    from rembg import new_session, remove
+
+    sesion = new_session("u2netp")
+    sin_fondo = remove(imagen_bytes, session=sesion)
+    del sesion
+    gc.collect()
+
     img = Image.open(BytesIO(sin_fondo)).convert("RGBA")
     salida = BytesIO()
     img.save(salida, format="PNG", optimize=True)
     return salida.getvalue()
-
-
-class PrendaDetectada(BaseModel):
-    descripcion: str = Field(
-        description="Nombre corto y claro de la prenda en espanol (ej: 'Campera de cuero marron', 'Jean recto azul')."
-    )
-    categoria: str = Field(
-        description="Una de: 'cuerpo_entero', 'parte_superior', 'parte_inferior', 'abrigo', 'calzado', 'accesorio'."
-    )
-    colores: list[str] = Field(
-        description="Lista de 1 a 3 colores principales de la prenda en espanol."
-    )
-    abrigo: str = Field(
-        description="Nivel termico: 'ninguno', 'liviano', 'medio' o 'pesado'."
-    )
-    estilo: str = Field(
-        description="Estilo principal: 'casual', 'urbano', 'clasico', 'formal', 'noche' o 'deportivo'."
-    )
-    box_2d: list[int] = Field(
-        description="Coordenadas normalizadas [ymin, xmin, ymax, xmax] de 0 a 1000 que enmarcan la prenda."
-    )
-
-
-class ResultadoAnalisis(BaseModel):
-    prendas: list[PrendaDetectada] = Field(
-        default_factory=list,
-        description="Lista de prendas visibles y claras detectadas en la imagen.",
-    )
-
-
-def _abrir_imagen(archivo_bytes):
-    imagen = Image.open(BytesIO(archivo_bytes))
-    imagen = ImageOps.exif_transpose(imagen)
-    return imagen.convert("RGB")
-
-
-def _recortar_3_4(imagen, box_2d=None):
-    ancho, alto = imagen.size
-    recorte = imagen
-
-    if box_2d and len(box_2d) == 4:
-        ymin, xmin, ymax, xmax = box_2d
-        if ymax > ymin and xmax > xmin:
-            top = max(0, int((ymin / 1000) * alto))
-            left = max(0, int((xmin / 1000) * ancho))
-            bottom = min(alto, int((ymax / 1000) * alto))
-            right = min(ancho, int((xmax / 1000) * ancho))
-
-            margen_x = int((right - left) * 0.04)
-            margen_y = int((bottom - top) * 0.04)
-
-            left = max(0, left - margen_x)
-            top = max(0, top - margen_y)
-            right = min(ancho, right + margen_x)
-            bottom = min(alto, bottom + margen_y)
-
-            if right > left and bottom > top:
-                recorte = imagen.crop((left, top, right, bottom))
-
-    w, h = recorte.size
-    proporcion_actual = w / h
-
-    if proporcion_actual > PROPORCION_3_4:
-        nuevo_w = w
-        nuevo_h = int(round(w / PROPORCION_3_4))
-    else:
-        nuevo_h = h
-        nuevo_w = int(round(h * PROPORCION_3_4))
-
-    lienzo = Image.new("RGB", (nuevo_w, nuevo_h), FONDO_NEUTRO)
-    offset_x = (nuevo_w - w) // 2
-    offset_y = (nuevo_h - h) // 2
-    lienzo.paste(recorte, (offset_x, offset_y))
-
-    final = lienzo.resize(TAMANO_SALIDA, Image.Resampling.LANCZOS)
-    salida = BytesIO()
-    final.save(salida, format="WEBP", quality=88)
-    return salida.getvalue()
-
-
-def analizar_foto(archivo_bytes):
-    imagen = _abrir_imagen(archivo_bytes)
-    imagen_analisis = imagen.copy()
-    imagen_analisis.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
-
-    prompt = (
-        "Analiza esta imagen de ropa (puede ser una prenda suelta o un outfit puesto). "
-        "Identifica cada prenda o accesorio relevante visible y devolve sus metadatos junto con su "
-        "recuadro 'box_2d' [ymin, xmin, ymax, xmax] en escala de 0 a 1000. "
-        "Usa unicamente estas categorias exactas: 'cuerpo_entero', 'parte_superior', "
-        "'parte_inferior', 'abrigo', 'calzado', 'accesorio'."
-    )
-
-    respuesta = None
-    ultimo_error = None
-
-    for modelo in MODELOS_VISION:
-        try:
-            respuesta = gemini_client.models.generate_content(
-                model=modelo,
-                contents=[prompt, imagen_analisis],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=ResultadoAnalisis,
-                ),
-            )
-            print(f"[placard] OK con {modelo}")
-            break
-        except APIError as err:
-            print(f"[placard] {modelo} fallo ({err.code}): {err.message}")
-            if err.code in CODIGOS_REINTENTO:
-                ultimo_error = err
-                time.sleep(1)
-                continue
-            raise
-        except TimeoutError as err:
-            print(f"[placard] {modelo} timeout")
-            ultimo_error = err
-            continue
-
-    if respuesta is None:
-        raise RuntimeError(
-            f"No respondio ninguno de los 5 modelos de Gemini. Ultimo error: {ultimo_error}"
-        ) from ultimo_error
-
-    datos = respuesta.parsed or ResultadoAnalisis.model_validate_json(respuesta.text)
-
-    detectadas = []
-    for item in datos.prendas:
-        foto_bytes = _recortar_3_4(imagen, item.box_2d)
-        detectadas.append(
-            {
-                "foto_bytes": foto_bytes,
-                "descripcion": item.descripcion,
-                "categoria": item.categoria,
-                "colores": item.colores,
-                "abrigo": item.abrigo,
-                "estilo": item.estilo,
-            }
-        )
-
-    return detectadas
 
 
 # --- BLOQUE 3: Guardar PNG transparente en Supabase ---
