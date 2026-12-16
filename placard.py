@@ -9,7 +9,7 @@ from google.genai import types
 from google.genai.errors import APIError
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
-from rembg import new_session, remove
+import gc
 
 try:
     from pillow_heif import register_heif_opener
@@ -43,20 +43,15 @@ TAMANO_SALIDA = (900, 1200)
 PROPORCION_3_4 = TAMANO_SALIDA[0] / TAMANO_SALIDA[1]
 FONDO_NEUTRO = (242, 241, 238)
 
-# --- BLOQUE 1: Sesion unica de u2net en RAM ---
-_SESION_REMBG = None
-
-
-def _obtener_sesion_rembg():
-    global _SESION_REMBG
-    if _SESION_REMBG is None:
-        _SESION_REMBG = new_session("u2net")
-    return _SESION_REMBG
-
-
-# --- BLOQUE 2: Recorte de fondo a PNG transparente ---
+# --- BLOQUE 1 y 2: Recorte de fondo bajo demanda con u2netp ---
 def _quitar_fondo_png(imagen_bytes):
-    sin_fondo = remove(imagen_bytes, session=_obtener_sesion_rembg())
+    from rembg import new_session, remove
+
+    sesion = new_session("u2netp")
+    sin_fondo = remove(imagen_bytes, session=sesion)
+    del sesion
+    gc.collect()
+
     img = Image.open(BytesIO(sin_fondo)).convert("RGBA")
     salida = BytesIO()
     img.save(salida, format="PNG", optimize=True)
