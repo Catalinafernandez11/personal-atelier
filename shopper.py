@@ -88,12 +88,10 @@ def _llamar_gemini(prompt, imagen_bytes=None):
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=api_key)
-        contenidos = [prompt]
-        if imagen_lista:
-            contenidos.append(
-                types.Part.from_bytes(data=imagen_lista, mime_type="image/jpeg")
-            )
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=45000),
+        )
 
         for modelo in modelos_candidatos:
             try:

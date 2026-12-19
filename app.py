@@ -313,7 +313,7 @@ def _listar_looks_programados_cache(_supabase_client, user_id, inicio_iso, fin_i
     return listar_looks_programados(_supabase_client, user_id, inicio_iso, fin_iso)
 
 
-@st.cache_data(ttl=1800)
+@st.cache_data(ttl=1800, max_entries=20)
 def _generar_collage_cache(prendas_json):
     prendas_lista = json.loads(prendas_json)
     return generar_collage(prendas_lista)
@@ -383,7 +383,11 @@ def _ejecutar_estilista(prendas_activas, ciudad_label, dias_clima, instruccion, 
             looks_con_imagen = []
             for look in resultado["looks"]:
                 look_copy = dict(look)
-                look_copy["collage_bytes"] = generar_collage(look["prendas"])
+                prendas_clave = json.dumps(
+                    serializar_prendas_look(look["prendas"]),
+                    sort_keys=True,
+                )
+                look_copy["collage_bytes"] = _generar_collage_cache(prendas_clave)
                 looks_con_imagen.append(look_copy)
 
         st.session_state.estilista_looks = looks_con_imagen
@@ -861,10 +865,10 @@ with tab_rutina:
 
         st.write("")
 
-    with st.expander("Cargar rutina (lunes a viernes)", expanded=not tiene_rutina):
+    with st.expander("Mi rutina fija (lunes a viernes)", expanded=not tiene_rutina):
         st.caption(
-            "Definí tu ciudad habitual y la actividad/lugar de cada día. Solo completá la columna de ciudad de un día si ese día viajás a otra ciudad."
-        )
+            "Se guarda una sola vez y se repite automáticamente todas las semanas hasta que la modifiques. Completá la columna de ciudad de un día solo si viajás."
+            )
         with st.form("form_rutina_semanal", border=False):
             nueva_ciudad_base = st.text_input(
                 "Ciudad habitual (para el pronóstico del clima)",
@@ -955,7 +959,7 @@ with tab_rutina:
                 try:
                     guardar_rutina(supabase_client, user_id, filas_a_guardar)
                     _obtener_rutina_cache.clear()
-                    st.session_state.aviso_rutina = "Rutina semanal guardada."
+                    st.session_state.aviso_rutina = "Rutina establecida."
                     st.rerun()
                 except Exception as error:
                     st.error(f"No se pudo guardar la rutina: {error}")
@@ -965,26 +969,24 @@ with tab_rutina:
     if not tiene_rutina:
         st.info("Cargá primero tu rutina de lunes a viernes arriba para poder programar la semana.")
     else:
-        col_sel_sem, col_btn_prog = st.columns([2.2, 1.2])
-        with col_sel_sem:
-            etiqueta_sem = st.selectbox(
-                "Semana a programar o consultar",
-                options=list(opciones_semana.keys()),
-                key="sel_semana_rutina",
+        fechas_elegidas = fechas_sem_0
+        col_info_sem, col_btn_prog = st.columns([2.2, 1.2])
+        with col_info_sem:
+            st.markdown(
+                f'<div class="pa-section-label">Looks de esta semana ({fechas_elegidas[0].strftime("%d/%m")} al {fechas_elegidas[-1].strftime("%d/%m")})</div>',
+                unsafe_allow_html=True,
             )
-            fechas_elegidas = opciones_semana[etiqueta_sem]
+            st.caption("Se arman automáticamente con tu rutina fija y el pronóstico del clima.")
 
         with col_btn_prog:
-            st.write("")
-            st.write("")
             if st.button(
-                "PROGRAMAR SEMANA",
+                "ARMAR LOOKS DE LA SEMANA",
                 type="primary",
                 use_container_width=True,
                 disabled=not prendas_activas,
                 key="btn_programar_semana",
             ):
-                with st.spinner("Programando tus looks de lunes a viernes según clima y actividad..."):
+                with st.spinner("Armando tus looks de lunes a viernes según clima y rutina fija..."):
                     generados, errores = programar_semana(
                         supabase_client=supabase_client,
                         user_id=user_id,
@@ -996,14 +998,15 @@ with tab_rutina:
                 _listar_looks_programados_cache.clear()
                 if generados and not errores:
                     st.session_state.aviso_rutina = (
-                        f"Se programaron {len(generados)} looks para la semana elegida."
+                        f"Se armaron {len(generados)} looks usando tu rutina fija."
                     )
                     st.rerun()
                 elif generados and errores:
                     st.warning(
-                        f"Se programaron {len(generados)} días, pero hubo avisos en otros: "
+                        f"Se armaron {len(generados)} días, pero hubo avisos en otros: "
                         + " | ".join(errores)
                     )
+                    
                 elif errores:
                     st.error("No se pudo programar la semana: " + " | ".join(errores))
                 else:

@@ -1,23 +1,15 @@
+import gc
 from io import BytesIO
 from pathlib import Path
 from urllib.request import Request, urlopen
 
 from PIL import Image, ImageFilter
-from rembg import new_session, remove
 
 ANCHO_LIENZO = 1080
 ALTO_LIENZO = 1440
 COLOR_FONDO = (243, 240, 235, 255)
 CARPETA_CACHE = Path(".cache_recortes")
-
-_SESION_REMBG = None
-
-
-def _obtener_sesion():
-    global _SESION_REMBG
-    if _SESION_REMBG is None:
-        _SESION_REMBG = new_session()
-    return _SESION_REMBG
+MAX_LADO_RECORTE = 768
 
 
 def _descargar_imagen(url):
@@ -26,25 +18,54 @@ def _descargar_imagen(url):
         return respuesta.read()
 
 
-def obtener_recorte_transparente(prenda):
+def _quitar_fondo_u2netp(imagen_rgb, estado_sesion=None):
+    from rembg import new_session, remove
+
+    reducida = imagen_rgb.copy()
+    reducida.thumbnail((MAX_LADO_RECORTE, MAX_LADO_RECORTE), Image.Resampling.LANCZOS)
+    entrada = BytesIO()
+    reducida.save(entrada, format="JPEG", quality=85)
+
+    if estado_sesion is not None:
+        if estado_sesion["sesion"] is None:
+            estado_sesion["sesion"] = new_session("u2netp")
+        recorte_bytes = remove(entrada.getvalue(), session=estado_sesion["sesion"])
+    else:
+        sesion = new_session("u2netp")
+        try:
+            recorte_bytes = remove(entrada.getvalue(), session=sesion)
+        finally:
+            del sesion
+            gc.collect()
+
+    return Image.open(BytesIO(recorte_bytes)).convert("RGBA")
+
+
+def obtener_recorte_transparente(prenda, estado_sesion=None):
     CARPETA_CACHE.mkdir(exist_ok=True)
     prenda_id = str(prenda.get("id") or "temp")
     ruta_cache = CARPETA_CACHE / f"{prenda_id}.png"
 
     if ruta_cache.exists():
-        return Image.open(ruta_cache).convert("RGBA")
+        with Image.open(ruta_cache) as img_cache:
+            return img_cache.convert("RGBA")
 
     imagen_bytes = _descargar_imagen(prenda["foto_url"])
-    recorte_bytes = remove(imagen_bytes, session=_obtener_sesion())
-    recorte = Image.open(BytesIO(recorte_bytes)).convert("RGBA")
+    img_original = Image.open(BytesIO(imagen_bytes)).convert("RGBA")
+    alpha_min, _ = img_original.getchannel("A").getextrema()
+
+    if alpha_min < 250:
+        recorte = img_original
+    else:
+        recorte = _quitar_fondo_u2netp(img_original.convert("RGB"), estado_sesion=estado_sesion)
 
     bbox = recorte.getbbox()
     if bbox:
         recorte = recorte.crop(bbox)
     else:
-        recorte = Image.open(BytesIO(imagen_bytes)).convert("RGBA")
+        recorte = img_original
 
-    recorte.save(ruta_cache, format="PNG")
+    recorte.save(ruta_cache, format="PNG", compress_level=1)
     return recorte
 
 
@@ -135,7 +156,7 @@ def generar_collage(prendas):
     lienzo = Image.new("RGBA", (ANCHO_LIENZO, ALTO_LIENZO), COLOR_FONDO)
     if not prendas:
         salida = BytesIO()
-        lienzo.convert("RGB").save(salida, format="PNG")
+        lienzo.convert("RGB").save(salida, format="PNG", compress_level=1)
         return salida.getvalue()
 
     plantilla = _definir_plantilla(prendas)
@@ -163,26 +184,30 @@ def generar_collage(prendas):
         else len(orden_capas),
     )
 
-    for prenda in prendas_ordenadas:
-        categoria = prenda.get("categoria") or "accesorio"
-        cajas = plantilla.get(categoria, [])
-        usado = indices_usados.get(categoria, 0)
+    estado_sesion = {"sesion": None}
+    try:
+        for prenda in prendas_ordenadas:
+            categoria = prenda.get("categoria") or "accesorio"
+            cajas = plantilla.get(categoria, [])
+            usado = indices_usados.get(categoria, 0)
 
-        if usado < len(cajas):
-            caja = cajas[usado]
-            indices_usados[categoria] = usado + 1
-        else:
-            caja = cajas_extra[extra_idx % len(cajas_extra)]
-            extra_idx += 1
+            if usado < len(cajas):
+                caja = cajas[usado]
+                indices_usados[categoria] = usado + 1
+            else:
+                caja = cajas_extra[extra_idx % len(cajas_extra)]
+                extra_idx += 1
 
-        try:
-            recorte = obtener_recorte_transparente(prenda)
-            _pegar_en_caja(lienzo, recorte, caja)
-        except Exception:
-            continue
+            try:
+                recorte = obtener_recorte_transparente(prenda, estado_sesion=estado_sesion)
+                _pegar_en_caja(lienzo, recorte, caja)
+            except Exception:
+                continue
+    finally:
+        if estado_sesion["sesion"] is not None:
+            estado_sesion["sesion"] = None
+            gc.collect()
 
     salida = BytesIO()
-    lienzo.convert("RGB").save(salida, format="PNG")
+    lienzo.convert("RGB").save(salida, format="PNG", compress_level=1)
     return salida.getvalue()
-
-

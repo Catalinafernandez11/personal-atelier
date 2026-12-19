@@ -217,11 +217,16 @@ def programar_dia(
 
     looks_actuales = None
     if look_anterior:
+        prendas_ant = look_anterior.get("prendas") or []
         looks_actuales = [
             {
                 "titulo": look_anterior.get("titulo") or "",
+                "tipo": "dia",
                 "fecha": look_anterior.get("fecha") or fecha.isoformat(),
-                "prendas": look_anterior.get("prendas") or [],
+                "prenda_ids": [
+                    str(p["id"]) for p in prendas_ant if p.get("id") is not None
+                ],
+                "prendas": prendas_ant,
             }
         ]
 
@@ -304,4 +309,4 @@ def programar_semana(
             errores.append(f"{nombre_dia} {fecha.strftime('%d/%m')}: {error}")
 
     return generados, errores
-    
+

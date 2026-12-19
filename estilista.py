@@ -17,7 +17,7 @@ if not GEMINI_API_KEY:
 
 gemini_client = genai.Client(
     api_key=GEMINI_API_KEY,
-    http_options=types.HttpOptions(timeout=30000),
+    http_options=types.HttpOptions(timeout=45000),
 )
 
 MODELOS_ESTILISTA = [
@@ -208,14 +208,16 @@ def generar_propuesta(
                 time.sleep(1)
                 continue
             raise
-        except TimeoutError as err:
-            print(f"[estilista] {modelo} timeout")
-            ultimo_error = err
-            continue
+        except Exception as err:
+            if isinstance(err, TimeoutError) or "timeout" in type(err).__name__.lower():
+                print(f"[estilista] {modelo} timeout")
+                ultimo_error = err
+                continue
+            raise
 
     if respuesta is None:
         raise RuntimeError(
-            f"No respondio ninguno de los 5 modelos de Gemini. Ultimo error: {ultimo_error}"
+            f"No respondio ninguno de los {len(MODELOS_ESTILISTA)} modelos de Gemini. Ultimo error: {ultimo_error}"
         ) from ultimo_error
 
     datos = respuesta.parsed or RespuestaEstilista.model_validate_json(respuesta.text)

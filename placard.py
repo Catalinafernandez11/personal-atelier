@@ -1,3 +1,4 @@
+import gc
 from io import BytesIO
 import os
 import time
@@ -9,7 +10,6 @@ from google.genai import types
 from google.genai.errors import APIError
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
-import gc
 
 try:
     from pillow_heif import register_heif_opener
@@ -38,22 +38,24 @@ MODELOS_VISION = [
     "gemini-3.8-flash",
 ]
 CODIGOS_REINTENTO = (403, 404, 429, 500, 503, 504)
-TAMANO_SALIDA = (900, 1200)
+TAMANO_SALIDA = (600, 800)
 PROPORCION_3_4 = TAMANO_SALIDA[0] / TAMANO_SALIDA[1]
 FONDO_NEUTRO = (242, 241, 238)
 
-# --- BLOQUE 1 y 2: Recorte de fondo bajo demanda con u2netp ---
+
 def _quitar_fondo_png(imagen_bytes):
     from rembg import new_session, remove
 
     sesion = new_session("u2netp")
-    sin_fondo = remove(imagen_bytes, session=sesion)
-    del sesion
-    gc.collect()
+    try:
+        sin_fondo = remove(imagen_bytes, session=sesion)
+    finally:
+        del sesion
+        gc.collect()
 
     img = Image.open(BytesIO(sin_fondo)).convert("RGBA")
     salida = BytesIO()
-    img.save(salida, format="PNG", optimize=True)
+    img.save(salida, format="PNG", compress_level=1)
     return salida.getvalue()
 
 
@@ -131,14 +133,20 @@ def _recortar_3_4(imagen, box_2d=None):
 
     final = lienzo.resize(TAMANO_SALIDA, Image.Resampling.LANCZOS)
     salida = BytesIO()
-    final.save(salida, format="WEBP", quality=88)
+    final.save(salida, format="WEBP", quality=85)
     return salida.getvalue()
 
 
 def analizar_foto(archivo_bytes):
     imagen = _abrir_imagen(archivo_bytes)
     imagen_analisis = imagen.copy()
-    imagen_analisis.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    imagen_analisis.thumbnail((768, 768), Image.Resampling.LANCZOS)
+    buf_analisis = BytesIO()
+    imagen_analisis.save(buf_analisis, format="JPEG", quality=80)
+    parte_imagen = types.Part.from_bytes(
+        data=buf_analisis.getvalue(),
+        mime_type="image/jpeg",
+    )
 
     prompt = (
         "Analiza esta imagen de ropa (puede ser una prenda suelta o un outfit puesto). "
@@ -155,7 +163,7 @@ def analizar_foto(archivo_bytes):
         try:
             respuesta = gemini_client.models.generate_content(
                 model=modelo,
-                contents=[prompt, imagen_analisis],
+                contents=[prompt, parte_imagen],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
                     response_schema=ResultadoAnalisis,
@@ -170,14 +178,16 @@ def analizar_foto(archivo_bytes):
                 time.sleep(1)
                 continue
             raise
-        except TimeoutError as err:
-            print(f"[placard] {modelo} timeout")
-            ultimo_error = err
-            continue
+        except Exception as err:
+            if isinstance(err, TimeoutError) or "timeout" in type(err).__name__.lower():
+                print(f"[placard] {modelo} timeout")
+                ultimo_error = err
+                continue
+            raise
 
     if respuesta is None:
         raise RuntimeError(
-            f"No respondio ninguno de los 5 modelos de Gemini. Ultimo error: {ultimo_error}"
+            f"No respondio ninguno de los {len(MODELOS_VISION)} modelos de Gemini. Ultimo error: {ultimo_error}"
         ) from ultimo_error
 
     datos = respuesta.parsed or ResultadoAnalisis.model_validate_json(respuesta.text)
@@ -199,7 +209,6 @@ def analizar_foto(archivo_bytes):
     return detectadas
 
 
-# --- BLOQUE 3: Guardar PNG transparente en Supabase ---
 def subir_prenda(supabase_client, user_id, archivo_bytes, metadata=None, ya_procesada=False):
     metadata = metadata or {}
 
